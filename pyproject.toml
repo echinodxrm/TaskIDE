@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "taskide"
+version = "0.1.0"
+description = "Python IDLE, где вместо кода пишешь задание, а код пишет Gemini"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["google-genai>=2.34", "cryptography>=42"]
+
+[project.scripts]
+taskide = "taskide.app:main"
+
+[tool.setuptools]
+packages = ["taskide"]
+
+[tool.setuptools.package-data]
+taskide = ["key.enc"]
