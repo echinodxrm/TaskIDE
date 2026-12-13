@@ -143,7 +143,7 @@ class TaskAI:
 
         def work():
             try:
-                self.results.put(("ok", ai.ask_gemini(prompt, key, model)))
+                self.results.put(("ok", ai.generate(task, prompt, key, model)))
             except Exception as e:  # любую ошибку показываем пользователю
                 self.results.put(("error", ai.explain_error(e)))
 
@@ -162,7 +162,8 @@ class TaskAI:
         if kind == "error":
             messagebox.showerror("Gemini", value, parent=self.editwin.top)
             return
-        new = f"{as_comment(self.task)}\n\n{MARK}\n{value}"
+        code, problem = value
+        new = f"{as_comment(self.task)}\n\n{MARK}\n{code}"
         undo = self.editwin.undo
         undo.undo_block_start()  # чтобы Ctrl+Z вернул прежний текст одним шагом
         try:
@@ -172,6 +173,9 @@ class TaskAI:
             undo.undo_block_stop()
         self.text.mark_set("insert", "1.0")
         self.text.see("insert")
+        if problem:
+            messagebox.showwarning("TaskIDE", "Код не прошёл пример из задания:\n\n"
+                                   + problem[:1500], parent=self.editwin.top)
 
     def unlock_key(self):
         while True:
