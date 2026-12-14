@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 CONFIG = Path.home() / ".taskide.json"
@@ -15,7 +16,8 @@ KEY_FILE = Path(__file__).with_name("key.enc")  # ключ, зашифрован
 _key = ""  # расшифрованный ключ живёт только в памяти
 MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
-TIMEOUT = 60  # секунд: сильным моделям нужно время подумать
+TIMEOUT = 180  # секунд на один запрос: на длинных задачах модели думают долго
+RETRIES = 4  # попыток, если связь оборвалась
 RUN_TIMEOUT = 5  # секунд на прогон примера
 
 SYSTEM = (
@@ -183,16 +185,51 @@ def check_code(code: str, examples: list) -> str:
     return ""
 
 
-def generate(task: str, prompt: str, key: str, model: str, fixes: int = 2):
+def _retryable(e: Exception) -> bool:
+    """Стоит ли повторить запрос: обрыв сети, таймаут или сбой на стороне сервера."""
+    if isinstance(e, (EmptyAnswer, OSError)):
+        return True
+    code = getattr(e, "status_code", None) or getattr(e, "code", None)
+    if code in (408, 500, 502, 503, 504):
+        return True
+    if isinstance(code, int):
+        return False  # 400, 401, 403, 404, 429: повтор не поможет
+    name = type(e).__name__.lower()
+    return any(w in name for w in ("timeout", "connect", "network", "read", "protocol",
+                                   "transport", "socket", "ssl", "remote"))
+
+
+def ask_retry(prompt: str, key: str, model: str, status=None) -> str:
+    """ask_gemini, но при плохом интернете пробует ещё раз с паузой."""
+    for attempt in range(1, RETRIES + 1):
+        try:
+            return ask_gemini(prompt, key, model)
+        except Exception as e:
+            if attempt == RETRIES or not _retryable(e):
+                raise
+            wait = 3 * attempt
+            if status:
+                status(f"нет связи, повтор {attempt + 1}/{RETRIES} через {wait} с…")
+            time.sleep(wait)
+
+
+def generate(task: str, prompt: str, key: str, model: str, fixes: int = 2, status=None):
     """Пишет код и сам проверяет его на примерах из задания.
     Возвращает (код, проблема); проблема пустая, если код прошёл проверку."""
     examples = find_examples(task)
-    code = ask_gemini(prompt, key, model)
-    for _ in range(fixes + 1):
+    code = ask_retry(prompt, key, model, status)
+    for attempt in range(fixes + 1):
+        if status and examples:
+            status("проверяю на примере…")
         problem = check_code(code, examples)
-        if not problem or _ == fixes:
+        if not problem or attempt == fixes:
             return code, problem
-        code = ask_gemini(build_prompt(task, code, problem), key, model)
+        if status:
+            status(f"код не прошёл пример, исправляю ({attempt + 1}/{fixes})…")
+        try:
+            code = ask_retry(build_prompt(task, code, problem), key, model, status)
+        except Exception as e:  # уже есть код, отдаём его, а не ошибку
+            return code, problem + "\n\nИсправить не получилось: " + explain_error(e)
     return code, problem
 
 

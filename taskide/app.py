@@ -86,7 +86,8 @@ class TaskAI:
         ("run", [None,
                  ("Сгенерировать код  (Ctrl+Enter)", "<<generate-code>>"),
                  ("Исправить ошибку", "<<fix-code>>")]),
-        ("options", [None, ("Ключ Gemini...", "<<gemini-key>>")]),
+        ("options", [None, ("Ключ Gemini...", "<<gemini-key>>"),
+                     ("Белый текст  (F9)", "<<white-text>>")]),
     ]
 
     def __init__(self, editwin):
@@ -97,6 +98,8 @@ class TaskAI:
         # прямая привязка: иначе IDLE ещё и вставляет перевод строки
         for seq in ("<Control-Key-Return>", "<Control-Key-KP_Enter>"):
             self.text.bind(seq, self.generate_code_event)
+        self.saved_colors = None  # цвета текста, пока он белый
+        self.text.bind("<Key-F9>", self.white_text_event)
 
     # ----- команды меню -----
     def gemini_key_event(self, event=None):
@@ -124,6 +127,25 @@ class TaskAI:
             self.request(task, ai.build_prompt(task, code, error))
         return "break"
 
+    def white_text_event(self, event=None):
+        """F9: весь текст в окне белый, повторное F9 возвращает цвета."""
+        t = self.text
+        if self.saved_colors is None:
+            self.saved_colors = {"": t.cget("foreground")}
+            for tag in t.tag_names():
+                if tag != "sel":  # выделение оставляем видимым
+                    self.saved_colors[tag] = t.tag_cget(tag, "foreground")
+                    t.tag_configure(tag, foreground="white")
+            t.config(foreground="white")
+        else:
+            for tag, color in self.saved_colors.items():
+                if tag:
+                    t.tag_configure(tag, foreground=color)
+                else:
+                    t.config(foreground=color)
+            self.saved_colors = None
+        return "break"
+
     # ----- работа с Gemini -----
     def request(self, task, prompt):
         if self.busy:
@@ -138,12 +160,14 @@ class TaskAI:
         model = ai.load_config().get("model", ai.MODELS[0])
         self.busy = True
         self.task = task
+        self.model = model
         self.editwin.top.title(f"{model} пишет код…")
         self.text.config(cursor="watch")
 
         def work():
             try:
-                self.results.put(("ok", ai.generate(task, prompt, key, model)))
+                status = lambda msg: self.results.put(("status", msg))
+                self.results.put(("ok", ai.generate(task, prompt, key, model, status=status)))
             except Exception as e:  # любую ошибку показываем пользователю
                 self.results.put(("error", ai.explain_error(e)))
 
@@ -154,6 +178,10 @@ class TaskAI:
         try:
             kind, value = self.results.get_nowait()
         except queue.Empty:
+            self.text.after(100, self.poll)
+            return
+        if kind == "status":  # промежуточное сообщение, ждём дальше
+            self.editwin.top.title(f"{self.model}: {value}")
             self.text.after(100, self.poll)
             return
         self.busy = False
@@ -203,6 +231,7 @@ def register():
         cfg.set("TaskAI_bindings", "generate-code", "")
         cfg.set("TaskAI_bindings", "fix-code", "")
         cfg.set("TaskAI_bindings", "gemini-key", "")
+        cfg.set("TaskAI_bindings", "white-text", "")
 
 
 def main():
